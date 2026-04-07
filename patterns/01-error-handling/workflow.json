@@ -1,0 +1,93 @@
+{
+  "name": "01 - Production Error Handling",
+  "description": "Demonstrates a complete error handling pattern with Error Trigger, alerting, and structured logging.",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "position": [0, 0],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "hours", "hoursInterval": 1}]
+        }
+      }
+    },
+    {
+      "id": "2",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "position": [0, 200],
+      "parameters": {}
+    },
+    {
+      "id": "3",
+      "name": "Fetch Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [250, 0],
+      "parameters": {
+        "url": "={{ $env.DATA_API_URL }}",
+        "authentication": "headerAuth"
+      }
+    },
+    {
+      "id": "4",
+      "name": "Process Data",
+      "type": "n8n-nodes-base.set",
+      "position": [500, 0],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "processed_at", "value": "={{ $now.toISO() }}"},
+            {"name": "record_count", "value": "={{ $json.data.length }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "5",
+      "name": "Build Error Payload",
+      "type": "n8n-nodes-base.set",
+      "position": [250, 200],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "workflow_name", "value": "={{ $json.workflow.name }}"},
+            {"name": "error_message", "value": "={{ $json.error.message }}"},
+            {"name": "node_name", "value": "={{ $json.execution.lastNodeExecuted }}"},
+            {"name": "execution_id", "value": "={{ $json.execution.id }}"},
+            {"name": "timestamp", "value": "={{ $now.toISO() }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "6",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "position": [500, 200],
+      "parameters": {
+        "channel": "={{ $env.SLACK_ALERT_CHANNEL }}",
+        "text": ":red_circle: *Workflow Failed*\n*Workflow:* {{ $json.workflow_name }}\n*Error:* {{ $json.error_message }}\n*Node:* {{ $json.node_name }}\n*Execution:* {{ $json.execution_id }}\n*Time:* {{ $json.timestamp }}"
+      }
+    },
+    {
+      "id": "7",
+      "name": "Log to Database",
+      "type": "n8n-nodes-base.postgres",
+      "position": [750, 200],
+      "parameters": {
+        "operation": "insert",
+        "table": "workflow_errors",
+        "columns": "workflow_name,error_message,node_name,execution_id,occurred_at"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {"main": [[{"node": "Fetch Data", "type": "main", "index": 0}]]},
+    "Fetch Data": {"main": [[{"node": "Process Data", "type": "main", "index": 0}]]},
+    "Error Trigger": {"main": [[{"node": "Build Error Payload", "type": "main", "index": 0}]]},
+    "Build Error Payload": {"main": [[{"node": "Send Slack Alert", "type": "main", "index": 0}]]},
+    "Send Slack Alert": {"main": [[{"node": "Log to Database", "type": "main", "index": 0}]]}
+  }
+}

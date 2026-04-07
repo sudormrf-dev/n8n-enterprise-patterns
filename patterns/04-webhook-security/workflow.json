@@ -1,0 +1,146 @@
+{
+  "name": "04 - Webhook HMAC Security",
+  "description": "Validates incoming webhook signatures using HMAC-SHA256 before processing. Rejects requests with invalid or missing signatures. Error Trigger handles unexpected failures.",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Receive Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "position": [0, 0],
+      "parameters": {
+        "path": "secure-endpoint",
+        "method": "POST",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "2",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "position": [0, 400],
+      "parameters": {}
+    },
+    {
+      "id": "3",
+      "name": "Validate HMAC Signature",
+      "type": "n8n-nodes-base.code",
+      "position": [250, 0],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "const crypto = require('crypto');\n\nconst rawBody = $input.first().binary?.data\n  ? Buffer.from($input.first().binary.data, 'base64').toString('utf8')\n  : JSON.stringify($input.first().json);\n\nconst receivedSig = $input.first().json.headers?.['x-hub-signature-256'] ?? '';\nconst secret = $env['WEBHOOK_SECRET'];\n\nif (!secret) {\n  throw new Error('WEBHOOK_SECRET environment variable is not configured');\n}\n\nconst expectedSig = 'sha256=' + crypto\n  .createHmac('sha256', secret)\n  .update(rawBody)\n  .digest('hex');\n\nconst sigBuffer = Buffer.from(receivedSig);\nconst expectedBuffer = Buffer.from(expectedSig);\n\nconst isValid = sigBuffer.length === expectedBuffer.length &&\n  crypto.timingSafeEqual(sigBuffer, expectedBuffer);\n\nreturn [{\n  json: {\n    ...($input.first().json.body ?? $input.first().json),\n    _security: {\n      signature_valid: isValid,\n      received_at: new Date().toISOString(),\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "4",
+      "name": "Check Signature Valid",
+      "type": "n8n-nodes-base.if",
+      "position": [500, 0],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json._security.signature_valid }}",
+              "value2": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5",
+      "name": "Process Verified Payload",
+      "type": "n8n-nodes-base.set",
+      "position": [750, -100],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "status", "value": "accepted"},
+            {"name": "processed_at", "value": "={{ $now.toISO() }}"},
+            {"name": "event_type", "value": "={{ $json.event ?? 'unknown' }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "6",
+      "name": "Reject Invalid Signature",
+      "type": "n8n-nodes-base.set",
+      "position": [750, 100],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "status", "value": "rejected"},
+            {"name": "reason", "value": "Invalid HMAC signature"},
+            {"name": "rejected_at", "value": "={{ $now.toISO() }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "7",
+      "name": "Return 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [1000, -100],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({status: $json.status, processed_at: $json.processed_at}) }}",
+        "options": {"responseCode": 200}
+      }
+    },
+    {
+      "id": "8",
+      "name": "Return 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [1000, 100],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({error: $json.reason}) }}",
+        "options": {"responseCode": 401}
+      }
+    },
+    {
+      "id": "9",
+      "name": "Build Error Alert",
+      "type": "n8n-nodes-base.set",
+      "position": [250, 400],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "workflow_name", "value": "={{ $json.workflow.name }}"},
+            {"name": "error_message", "value": "={{ $json.error.message }}"},
+            {"name": "node_name", "value": "={{ $json.execution.lastNodeExecuted }}"},
+            {"name": "execution_id", "value": "={{ $json.execution.id }}"},
+            {"name": "timestamp", "value": "={{ $now.toISO() }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "10",
+      "name": "Notify Security Team",
+      "type": "n8n-nodes-base.slack",
+      "position": [500, 400],
+      "parameters": {
+        "channel": "={{ $env.SLACK_SECURITY_CHANNEL }}",
+        "text": ":lock: *Webhook Security Workflow Failed*\n*Workflow:* {{ $json.workflow_name }}\n*Error:* {{ $json.error_message }}\n*Node:* {{ $json.node_name }}\n*Execution:* {{ $json.execution_id }}\n*Time:* {{ $json.timestamp }}"
+      }
+    }
+  ],
+  "connections": {
+    "Receive Webhook": {"main": [[{"node": "Validate HMAC Signature", "type": "main", "index": 0}]]},
+    "Validate HMAC Signature": {"main": [[{"node": "Check Signature Valid", "type": "main", "index": 0}]]},
+    "Check Signature Valid": {
+      "main": [
+        [{"node": "Process Verified Payload", "type": "main", "index": 0}],
+        [{"node": "Reject Invalid Signature", "type": "main", "index": 0}]
+      ]
+    },
+    "Process Verified Payload": {"main": [[{"node": "Return 200 OK", "type": "main", "index": 0}]]},
+    "Reject Invalid Signature": {"main": [[{"node": "Return 401 Unauthorized", "type": "main", "index": 0}]]},
+    "Error Trigger": {"main": [[{"node": "Build Error Alert", "type": "main", "index": 0}]]},
+    "Build Error Alert": {"main": [[{"node": "Notify Security Team", "type": "main", "index": 0}]]}
+  }
+}

@@ -1,0 +1,175 @@
+{
+  "name": "02 - CI/CD Git Sync",
+  "description": "Automatically exports and commits n8n workflow changes to a Git repository on every activation. Enables version control, code review, and rollback for all workflow changes.",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Workflow Activated Trigger",
+      "type": "n8n-nodes-base.n8nTrigger",
+      "position": [0, 0],
+      "parameters": {
+        "events": ["workflowActivated", "workflowDeactivated"]
+      }
+    },
+    {
+      "id": "2",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "position": [0, 300],
+      "parameters": {}
+    },
+    {
+      "id": "3",
+      "name": "Export Workflow via API",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [250, 0],
+      "parameters": {
+        "url": "={{ $env.N8N_BASE_URL }}/api/v1/workflows/{{ $json.workflowId }}",
+        "method": "GET",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-N8N-API-KEY",
+              "value": "={{ $env.N8N_API_KEY }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4",
+      "name": "Prepare Git Commit",
+      "type": "n8n-nodes-base.set",
+      "position": [500, 0],
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "workflow_json",
+              "value": "={{ JSON.stringify($json, null, 2) }}"
+            },
+            {
+              "name": "commit_message",
+              "value": "chore: sync workflow {{ $json.name }} at {{ $now.toISO() }}"
+            },
+            {
+              "name": "file_path",
+              "value": "workflows/{{ $json.name.toLowerCase().replace(/\\s+/g, '-') }}.json"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5",
+      "name": "Push to GitHub",
+      "type": "n8n-nodes-base.github",
+      "position": [750, 0],
+      "parameters": {
+        "resource": "file",
+        "operation": "create",
+        "owner": "={{ $env.GITHUB_OWNER }}",
+        "repository": "={{ $env.GITHUB_REPO }}",
+        "filePath": "={{ $json.file_path }}",
+        "fileContent": "={{ $json.workflow_json }}",
+        "commitMessage": "={{ $json.commit_message }}",
+        "branch": "main",
+        "additionalParameters": {
+          "author": {
+            "name": "n8n CI/CD Bot",
+            "email": "n8n-bot@{{ $env.GITHUB_OWNER }}.com"
+          }
+        }
+      }
+    },
+    {
+      "id": "6",
+      "name": "Log Sync Success",
+      "type": "n8n-nodes-base.set",
+      "position": [1000, 0],
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "status",
+              "value": "synced"
+            },
+            {
+              "name": "synced_at",
+              "value": "={{ $now.toISO() }}"
+            },
+            {
+              "name": "github_url",
+              "value": "={{ $json.content.html_url }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7",
+      "name": "Build Error Payload",
+      "type": "n8n-nodes-base.set",
+      "position": [250, 300],
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "workflow_name",
+              "value": "={{ $json.workflow.name }}"
+            },
+            {
+              "name": "error_message",
+              "value": "={{ $json.error.message }}"
+            },
+            {
+              "name": "node_name",
+              "value": "={{ $json.execution.lastNodeExecuted }}"
+            },
+            {
+              "name": "execution_id",
+              "value": "={{ $json.execution.id }}"
+            },
+            {
+              "name": "timestamp",
+              "value": "={{ $now.toISO() }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8",
+      "name": "Send Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "position": [500, 300],
+      "parameters": {
+        "channel": "={{ $env.SLACK_ALERT_CHANNEL }}",
+        "text": ":red_circle: *CI/CD Git Sync Failed*\n*Workflow:* {{ $json.workflow_name }}\n*Error:* {{ $json.error_message }}\n*Node:* {{ $json.node_name }}\n*Execution:* {{ $json.execution_id }}\n*Time:* {{ $json.timestamp }}"
+      }
+    }
+  ],
+  "connections": {
+    "Workflow Activated Trigger": {
+      "main": [[{"node": "Export Workflow via API", "type": "main", "index": 0}]]
+    },
+    "Export Workflow via API": {
+      "main": [[{"node": "Prepare Git Commit", "type": "main", "index": 0}]]
+    },
+    "Prepare Git Commit": {
+      "main": [[{"node": "Push to GitHub", "type": "main", "index": 0}]]
+    },
+    "Push to GitHub": {
+      "main": [[{"node": "Log Sync Success", "type": "main", "index": 0}]]
+    },
+    "Error Trigger": {
+      "main": [[{"node": "Build Error Payload", "type": "main", "index": 0}]]
+    },
+    "Build Error Payload": {
+      "main": [[{"node": "Send Error Alert", "type": "main", "index": 0}]]
+    }
+  }
+}

@@ -1,0 +1,181 @@
+{
+  "name": "03 - AI Agent Orchestration",
+  "description": "Orchestrates multiple AI sub-agents using a central coordinator. Error Trigger ensures failures are caught and routed to alerting.",
+  "nodes": [
+    {
+      "id": "1",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "position": [0, 0],
+      "parameters": {
+        "path": "agent-orchestrate",
+        "method": "POST",
+        "responseMode": "lastNode"
+      }
+    },
+    {
+      "id": "2",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "position": [0, 300],
+      "parameters": {}
+    },
+    {
+      "id": "3",
+      "name": "Parse Task Request",
+      "type": "n8n-nodes-base.set",
+      "position": [250, 0],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "task_type", "value": "={{ $json.body.task_type }}"},
+            {"name": "task_payload", "value": "={{ JSON.stringify($json.body.payload) }}"},
+            {"name": "session_id", "value": "={{ $json.body.session_id ?? $now.toMillis() }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "4",
+      "name": "Route to Sub-Agent",
+      "type": "n8n-nodes-base.switch",
+      "position": [500, 0],
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.task_type }}",
+        "rules": {
+          "rules": [
+            {"value2": "research", "output": 0},
+            {"value2": "summarize", "output": 1},
+            {"value2": "code-review", "output": 2}
+          ]
+        },
+        "fallbackOutput": 3
+      }
+    },
+    {
+      "id": "5",
+      "name": "Research Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [750, -150],
+      "parameters": {
+        "url": "={{ $env.RESEARCH_AGENT_URL }}",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {"name": "query", "value": "={{ $json.task_payload }}"},
+            {"name": "session_id", "value": "={{ $json.session_id }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "6",
+      "name": "Summarize Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [750, 0],
+      "parameters": {
+        "url": "={{ $env.SUMMARIZE_AGENT_URL }}",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {"name": "text", "value": "={{ $json.task_payload }}"},
+            {"name": "session_id", "value": "={{ $json.session_id }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "7",
+      "name": "Code Review Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [750, 150],
+      "parameters": {
+        "url": "={{ $env.CODE_REVIEW_AGENT_URL }}",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {"name": "code", "value": "={{ $json.task_payload }}"},
+            {"name": "session_id", "value": "={{ $json.session_id }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "8",
+      "name": "Unsupported Task Response",
+      "type": "n8n-nodes-base.set",
+      "position": [750, 300],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "error", "value": "Unsupported task type: {{ $json.task_type }}"},
+            {"name": "status", "value": "rejected"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "9",
+      "name": "Format Agent Response",
+      "type": "n8n-nodes-base.set",
+      "position": [1000, 0],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "result", "value": "={{ JSON.stringify($json) }}"},
+            {"name": "completed_at", "value": "={{ $now.toISO() }}"},
+            {"name": "status", "value": "success"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "10",
+      "name": "Build Error Alert",
+      "type": "n8n-nodes-base.set",
+      "position": [250, 300],
+      "parameters": {
+        "values": {
+          "string": [
+            {"name": "workflow_name", "value": "={{ $json.workflow.name }}"},
+            {"name": "error_message", "value": "={{ $json.error.message }}"},
+            {"name": "node_name", "value": "={{ $json.execution.lastNodeExecuted }}"},
+            {"name": "execution_id", "value": "={{ $json.execution.id }}"},
+            {"name": "timestamp", "value": "={{ $now.toISO() }}"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "11",
+      "name": "Notify Ops on Failure",
+      "type": "n8n-nodes-base.slack",
+      "position": [500, 300],
+      "parameters": {
+        "channel": "={{ $env.SLACK_OPS_CHANNEL }}",
+        "text": ":robot_face: *AI Orchestration Failed*\n*Workflow:* {{ $json.workflow_name }}\n*Error:* {{ $json.error_message }}\n*Node:* {{ $json.node_name }}\n*Execution:* {{ $json.execution_id }}\n*Time:* {{ $json.timestamp }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {"main": [[{"node": "Parse Task Request", "type": "main", "index": 0}]]},
+    "Parse Task Request": {"main": [[{"node": "Route to Sub-Agent", "type": "main", "index": 0}]]},
+    "Route to Sub-Agent": {
+      "main": [
+        [{"node": "Research Agent", "type": "main", "index": 0}],
+        [{"node": "Summarize Agent", "type": "main", "index": 0}],
+        [{"node": "Code Review Agent", "type": "main", "index": 0}],
+        [{"node": "Unsupported Task Response", "type": "main", "index": 0}]
+      ]
+    },
+    "Research Agent": {"main": [[{"node": "Format Agent Response", "type": "main", "index": 0}]]},
+    "Summarize Agent": {"main": [[{"node": "Format Agent Response", "type": "main", "index": 0}]]},
+    "Code Review Agent": {"main": [[{"node": "Format Agent Response", "type": "main", "index": 0}]]},
+    "Error Trigger": {"main": [[{"node": "Build Error Alert", "type": "main", "index": 0}]]},
+    "Build Error Alert": {"main": [[{"node": "Notify Ops on Failure", "type": "main", "index": 0}]]}
+  }
+}
